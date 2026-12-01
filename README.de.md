@@ -93,3 +93,7 @@ Diese README erklärt den Zweck von `NextProject/`. Jeder künftige Unterordner 
 **Status: Nur Konzept und Dokumentation.** Es gibt in diesem Repository noch keinen NextProject-Dienst, keine Datenbank, keine API, keine Live-Integration zu NextVoice und keine automatische Erzeugung von Aufgaben oder Projekten.
 
 [NextLife](https://github.com/human-centered-computing/nextlife-framework/blob/main/README.de.md) · [NextTask](https://github.com/human-centered-computing/nextlife-framework/blob/main/NextTask/README.md) · [NextAgora-Projekte](https://github.com/human-centered-computing/nextlife-framework/blob/main/NextAgora/projects/README.de.md)
+
+## 2026-12-01 local pilot
+
+Local pilot implements draft transformation candidates, source-verified feedback links and authorized views. It does not approve budgets or launch projects. NextVoice validates each source link using the same scoped user identity; only necessary source IDs/revisions are returned. Creation and linking are retry-safe. See [implementation boundary and Docker commands](IMPLEMENTATION.md). Earlier framework planning remains historical; independent production review is pending.

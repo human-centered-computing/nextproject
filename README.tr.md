@@ -97,3 +97,7 @@ Bu README `NextProject/` klasörünün amacını ve işleyişini açıklar. Gele
 ## Yazılım projeleri entegrasyonu
 
 NextDeveloper'ın ilk aşamasında yazılım projesi kayıtları GitHub Projects ve Issues üzerinden yönetilir. Bu, NextProject'in kurumsal dönüşüm yaşam döngüsünün yerine geçmez. Gereksinim, kilometre taşı, kabul kriterleri ve etki kanıtları kalıcı kimlikler ve bağlantılarla tutulur; bağımsız NextProject servisi geliştirildiğinde GitHub geçmişi korunarak entegrasyon yapılır.
+
+## 2026-12-01 local pilot
+
+Local pilot implements draft transformation candidates, source-verified feedback links and authorized views. It does not approve budgets or launch projects. NextVoice validates each source link using the same scoped user identity; only necessary source IDs/revisions are returned. Creation and linking are retry-safe. See [implementation boundary and Docker commands](IMPLEMENTATION.md). Earlier framework planning remains historical; independent production review is pending.

@@ -1,0 +1,42 @@
+name: hcc-nextproject
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: nextproject
+      POSTGRES_USER: nextproject
+      POSTGRES_PASSWORD: ${NEXTPROJECT_DB_PASSWORD:?Prepare private database credential}
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextproject -d nextproject"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  api:
+    image: hcc/nextproject:harran-local
+    build:
+      context: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ISSUER_URI: ${NEXTID_ISSUER}
+      JWKS_URI: http://hcc-nextid:8080/realms/${NEXTID_REALM}/protocol/openid-connect/certs
+      INSTITUTION_ID: ${NEXTORG_INSTITUTION_ID}
+      DATABASE_URL: jdbc:postgresql://db:5432/nextproject
+      DB_USER: nextproject
+      DB_PASSWORD: ${NEXTPROJECT_DB_PASSWORD}
+      NEXTVOICE_URL: http://hcc-nextvoice-api:8099
+    ports: ["127.0.0.1:8201:8103"]
+    networks:
+      default:
+      ingress:
+        aliases: [hcc-nextproject-api]
+    restart: unless-stopped
+volumes:
+  data:
+networks:
+  ingress:
+    external: true
+    name: ${HCC_INGRESS_NETWORK}

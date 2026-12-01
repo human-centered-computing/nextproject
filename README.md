@@ -99,3 +99,7 @@ This README is the authoritative explanation of the `NextProject/` folder. All f
 ## Software project integration
 
 For the initial NextDeveloper phase, GitHub Projects and Issues provide the software-project work records. This does not replace NextProject's broader institutional transformation lifecycle. Use stable IDs and links for requirements, milestones, acceptance criteria and impact evidence; integrate the independently developed NextProject service later without losing GitHub collaboration history.
+
+## 2026-12-01 local pilot
+
+Local pilot implements draft transformation candidates, source-verified feedback links and authorized views. It does not approve budgets or launch projects. NextVoice validates each source link using the same scoped user identity; only necessary source IDs/revisions are returned. Creation and linking are retry-safe. See [implementation boundary and Docker commands](IMPLEMENTATION.md). Earlier framework planning remains historical; independent production review is pending.
