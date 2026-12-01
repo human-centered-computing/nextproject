@@ -1,0 +1,42 @@
+package org.hcc.nextproject;
+import java.util.*;
+import java.time.Instant;
+import java.security.*;
+import java.security.interfaces.RSAPublicKey;
+import java.security.interfaces.RSAPrivateKey;
+import com.nimbusds.jose.jwk.*;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.fasterxml.jackson.databind.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.*;
+import org.springframework.context.annotation.*;
+import org.springframework.test.context.*;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.MediaType;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+@SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test") @Import(ApiTests.Tokens.class)
+class ApiTests {
+ static final String INSTITUTION="a5bbb209-9809-5982-b8a2-293ab3fd986b",ISSUER="https://identity.example.invalid/realms/test";
+ static final RSAKey KEY=key();
+ static RSAKey key(){try{var generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);var pair=generator.generateKeyPair();return new RSAKey.Builder((RSAPublicKey)pair.getPublic()).privateKey((RSAPrivateKey)pair.getPrivate()).keyID("synthetic-key").build();}catch(Exception e){throw new IllegalStateException(e);}}
+ @TestConfiguration static class Tokens {@Bean JwtDecoder jwtDecoder() throws Exception{var decoder=NimbusJwtDecoder.withPublicKey(KEY.toRSAPublicKey()).build();decoder.setJwtValidator(SecurityConfiguration.validators(ISSUER,"nextproject-api"));return decoder;}}
+ @Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired JdbcTemplate db;
+ String token(String client,String scope,String...roles){var encoder=new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(KEY)));var claims=JwtClaimsSet.builder().issuer(ISSUER).subject("synthetic-actor").audience(List.of("nextproject-api")).issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(600)).claim("azp",client).claim("institution_id",scope).claim("realm_access",Map.of("roles",List.of(roles))).build();return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(SignatureAlgorithm.RS256).build(),claims)).getTokenValue();}
+ static com.sun.net.httpserver.HttpServer server;static final java.util.concurrent.atomic.AtomicInteger sourceStatus=new java.util.concurrent.atomic.AtomicInteger(200);
+ @DynamicPropertySource static void source(DynamicPropertyRegistry properties)throws Exception{server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);server.createContext("/api/nextvoice/integration/feedback/",exchange->{String id=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);byte[] body=("{\"feedbackId\":\""+id+"\",\"institutionId\":\""+INSTITUTION+"\",\"version\":2}").getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.sendResponseHeaders(sourceStatus.get(),body.length);exchange.getResponseBody().write(body);exchange.close();});server.start();properties.add("nextvoice-url",()->"http://127.0.0.1:"+server.getAddress().getPort());}
+ @AfterAll static void stop(){server.stop(0);}
+ @BeforeEach void clean(){db.update("delete from project_feedback_links");db.update("delete from projects");sourceStatus.set(200);}
+ String operator(){return token("nextlife-web",INSTITUTION,"nextproject.view","nextproject.create","nextproject.update");}
+ Map<String,Object> draft(UUID feedback){return Map.of("title","Synthetic transformation","problem","A structural problem requiring transformation.","baseline","Baseline to be measured","expectedBenefit","Improved access for participants","feedbackId",feedback,"reason","The feedback identifies the project's underlying need.");}
+ @Test void authenticatedRoleAndInstitutionScopeAreRequired()throws Exception{mvc.perform(get("/api/nextproject/projects")).andExpect(status().isUnauthorized());mvc.perform(get("/api/nextproject/projects").header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view"))).andExpect(status().isForbidden());mvc.perform(get("/api/nextproject/projects").header("Authorization","Bearer "+token("nextlife-web",INSTITUTION))).andExpect(status().isForbidden());}
+ @Test void projectCandidateCreationIsIdempotentAndLinksVerifiedSource()throws Exception{UUID key=UUID.randomUUID(),feedback=UUID.randomUUID();String body=json.writeValueAsString(draft(feedback));String first=mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT")).andReturn().getResponse().getContentAsString();mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(json.readTree(first).get("id").asText()));assertEquals(1,db.queryForObject("select count(*) from projects",Integer.class));assertEquals(1,db.queryForObject("select count(*) from project_feedback_links",Integer.class));mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().isConflict());}
+ @Test void unavailableOrUnauthorizedSourceDoesNotCreateProject()throws Exception{for(int code:List.of(403,503)){sourceStatus.set(code);mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().is(code==403?403:503));}assertEquals(0,db.queryForObject("select count(*) from projects",Integer.class));}
+ @Test void existingProjectLinkNeedsUpdatePermissionAndDoesNotDuplicate()throws Exception{String body=json.writeValueAsString(draft(UUID.randomUUID()));var result=json.readTree(mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());String path="/api/nextproject/projects/"+result.get("id").asText()+"/feedback";String link=json.writeValueAsString(Map.of("feedbackId",UUID.randomUUID(),"reason","Another case with the same structural cause."));mvc.perform(post(path).header("Authorization","Bearer "+token("nextlife-web",INSTITUTION,"nextproject.view")).contentType(MediaType.APPLICATION_JSON).content(link)).andExpect(status().isForbidden());for(int i=0;i<2;i++)mvc.perform(post(path).header("Authorization","Bearer "+operator()).contentType(MediaType.APPLICATION_JSON).content(link)).andExpect(status().isOk());assertEquals(2,db.queryForObject("select count(*) from project_feedback_links",Integer.class));}
+}

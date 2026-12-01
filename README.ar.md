@@ -99,3 +99,7 @@
 ## تكامل مشاريع البرمجيات
 
 في المرحلة الأولية لـ NextDeveloper توفر GitHub Projects وIssues سجلات أعمال المشاريع البرمجية. لا يحل ذلك محل دورة حياة التحول المؤسسي الأوسع لـ NextProject. استخدم معرّفات وروابط ثابتة للمتطلبات والمعالم ومعايير القبول وأدلة الأثر؛ وادمج خدمة NextProject المطورة استقلالًا لاحقًا دون فقد تاريخ التعاون في GitHub.
+
+## 2026-12-01 local pilot
+
+Local pilot implements draft transformation candidates, source-verified feedback links and authorized views. It does not approve budgets or launch projects. NextVoice validates each source link using the same scoped user identity; only necessary source IDs/revisions are returned. Creation and linking are retry-safe. See [implementation boundary and Docker commands](IMPLEMENTATION.md). Earlier framework planning remains historical; independent production review is pending.

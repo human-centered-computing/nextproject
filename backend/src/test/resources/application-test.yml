@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:nextproject;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ''
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://identity.example.invalid/realms/test
+          jwk-set-uri: https://unreachable.invalid/keys
+nextproject:
+  institution-id: a5bbb209-9809-5982-b8a2-293ab3fd986b
