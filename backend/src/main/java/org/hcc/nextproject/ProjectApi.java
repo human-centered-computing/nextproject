@@ -20,17 +20,27 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 @RestController @RequestMapping("/api/nextproject")
 class ProjectApi {
- record Draft(@NotBlank @Size(max=160) String title,@NotBlank @Size(min=10,max=5000) String problem,@NotBlank @Size(max=2000) String baseline,@NotBlank @Size(max=2000) String expectedBenefit,@NotNull UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason){}
- record Link(@NotNull UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason){}
+ record Draft(@NotBlank @Size(max=160) String title,@NotBlank @Size(min=10,max=5000) String problem,@NotBlank @Size(max=2000) String baseline,@NotBlank @Size(max=2000) String expectedBenefit,UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason){}
+ record Link(UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason){}
  private final JdbcTemplate db;private final TransactionTemplate tx;private final Access access;private final ObjectMapper json;private final String source;
  private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).build();
  ProjectApi(JdbcTemplate db,TransactionTemplate tx,Access access,ObjectMapper json,@Value("${nextvoice-url}") String source){this.db=db;this.tx=tx;this.access=access;this.json=json;this.source=source.replaceAll("/$","");}
  @GetMapping("/projects") ResponseEntity<?> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="") String query,@RequestParam(defaultValue="0") int page){access.require(jwt,"view");if(query.length()>100||page<0||page>100000)throw error(HttpStatus.BAD_REQUEST);return ok(db.queryForList("select id,title,status,created_at from projects where institution_id=? and lower(title) like ? order by created_at desc,id limit 50 offset ?",access.institution,"%"+query.toLowerCase(Locale.ROOT)+"%",page*50));}
  @GetMapping("/projects/{id}") ResponseEntity<?> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){access.require(jwt,"view");return ok(project(id));}
+ @GetMapping("/projects/{id}/factory-export") ResponseEntity<?> factoryExport(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){
+  access.require(jwt,"view");var row=project(id);
+  var source=new TreeMap<String,Object>();
+  for(String field:List.of("id","title","problem","baseline","expected_benefit","status"))source.put(field,row.get(field));
+  source.put("feedbackRefs",db.queryForList("select feedback_id,source_version from project_feedback_links where project_id=? order by feedback_id",id));
+  source.put("origin",((List<?>)row.get("feedbackLinks")).isEmpty()?"MANUAL":"NEXTVOICE");
+  String digest=hash(source);
+  return ok(Map.of("schemaVersion",1,"projectId",id,"institutionId",access.institution,
+    "sourceVersion","sha256:"+digest,"sourceDigest",digest,"project",source));
+ }
  @GetMapping("/feedback/{id}/projects") ResponseEntity<?> linked(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){access.require(jwt,"view");verify(jwt,id);return ok(db.queryForList("select p.id,p.title,p.status,l.id as link_id,l.reason,l.source_version from projects p join project_feedback_links l on p.id=l.project_id where p.institution_id=? and l.feedback_id=? order by l.created_at",access.institution,id));}
  @PostMapping("/projects") ResponseEntity<?> create(@AuthenticationPrincipal Jwt jwt,@RequestHeader("Idempotency-Key") UUID key,@Valid @RequestBody Draft draft){access.require(jwt,"create");access.require(jwt,"view");if(draft.problem().strip().length()<10||draft.reason().strip().length()<10)throw error(HttpStatus.BAD_REQUEST);String fingerprint=hash(draft);var prior=db.queryForList("select id,fingerprint from projects where created_by=? and request_key=?",jwt.getSubject(),key);if(!prior.isEmpty())return replay(prior.getFirst(),fingerprint);
-  long version=verify(jwt,draft.feedbackId());UUID id=UUID.randomUUID();
-  try{tx.executeWithoutResult(status->{db.update("insert into projects(id,institution_id,created_by,request_key,fingerprint,title,problem,baseline,expected_benefit,status,created_at) values(?,?,?,?,?,?,?,?,?,'DRAFT',?)",id,access.institution,jwt.getSubject(),key,fingerprint,draft.title().strip(),draft.problem().strip(),draft.baseline().strip(),draft.expectedBenefit().strip(),java.sql.Timestamp.from(Instant.now()));insertLink(id,draft.feedbackId(),version,draft.reason().strip(),jwt.getSubject());});}
+  long version=draft.feedbackId()==null?0:verify(jwt,draft.feedbackId());UUID id=UUID.randomUUID();
+  try{tx.executeWithoutResult(status->{db.update("insert into projects(id,institution_id,created_by,request_key,fingerprint,title,problem,baseline,expected_benefit,status,created_at) values(?,?,?,?,?,?,?,?,?,'DRAFT',?)",id,access.institution,jwt.getSubject(),key,fingerprint,draft.title().strip(),draft.problem().strip(),draft.baseline().strip(),draft.expectedBenefit().strip(),java.sql.Timestamp.from(Instant.now()));if(draft.feedbackId()!=null)insertLink(id,draft.feedbackId(),version,draft.reason().strip(),jwt.getSubject());});}
   catch(DataIntegrityViolationException failure){var duplicate=db.queryForList("select id,fingerprint from projects where created_by=? and request_key=?",jwt.getSubject(),key);if(!duplicate.isEmpty())return replay(duplicate.getFirst(),fingerprint);throw error(HttpStatus.CONFLICT);}
   return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(project(id));
  }
