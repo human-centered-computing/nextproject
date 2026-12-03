@@ -103,3 +103,11 @@ For the initial NextDeveloper phase, GitHub Projects and Issues provide the soft
 ## 2026-12-01 local pilot
 
 Local pilot implements draft transformation candidates, source-verified feedback links and authorized views. It does not approve budgets or launch projects. NextVoice validates each source link using the same scoped user identity; only necessary source IDs/revisions are returned. Creation and linking are retry-safe. See [implementation boundary and Docker commands](IMPLEMENTATION.md). Earlier framework planning remains historical; independent production review is pending.
+
+### NextDeveloper factory export
+
+An authorized `GET /api/nextproject/projects/{id}/factory-export` returns a stable, versioned source snapshot (schemaVersion, institutionId, sourceVersion, sourceDigest, project). NextDeveloper must use its server-side export rather than editable browser project fields. The digest changes when exported project content changes; clients must re-import before approving stale work. The export enforces the same institution and view-role checks as project detail and minimizes linked feedback to references.
+
+Project creation now permits omitting `feedbackId` for a manual project; a reason and the existing required project fields remain mandatory. Supplied feedback IDs still require verified access and matching institution. Manual creation does not invent a NextVoice link. The existing frontend's feedback selection flow remains unchanged.
+
+Validated with backend API tests for manual creation, stable export, and cross-institution denial, and with NextDeveloper's isolated PostgreSQL intake-to-tested-code acceptance harness.
