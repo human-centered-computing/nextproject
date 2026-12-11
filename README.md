@@ -2,6 +2,8 @@
 
 # NextProject — Institutional Transformation and Project Delivery
 
+![A group plans milestones together beside a model of an accessible public space.](assets/module-cover.jpg)
+
 [Workflow and algorithm](docs/WORKFLOW.md)
 
 > This private repository is initialized from the Framework specification. Implementation, release and operational readiness require separate review. The original Framework material and history are preserved.

@@ -2,6 +2,8 @@
 
 # NextProject — Veguherîna saziyê û radestkirina projeyan
 
+![Komek li kêleka maketa qada giştî ya gihîştbar bi hev re qonaxên projeyê plan dike.](assets/module-cover.jpg)
+
 [Herikîna kar û algorîtma (Îngilîzî)](docs/WORKFLOW.md)
 
 > Ev depo ya taybet li gorî taybetmendiyên Framework hatiye destpêkirin. Pêkanîn, weşandin û amadebûna xebitandinê pêdivî bi nirxandina cuda heye. Belge û dîroka orîjînal a Framework tên parastin.

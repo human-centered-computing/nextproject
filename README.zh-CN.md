@@ -2,6 +2,8 @@
 
 # NextProject — 机构转型与项目交付
 
+![一组人在无障碍公共空间模型旁共同规划项目里程碑。](assets/module-cover.jpg)
+
 [工作流程与算法（英文）](docs/WORKFLOW.md)
 
 > 本私有仓库以 Framework 规范为基础。实现、发布和运行就绪情况需要分别审查。Framework 的原始材料和历史记录均予保留。

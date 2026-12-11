@@ -2,6 +2,8 @@
 
 # NextProject — Institutionelle Transformation und Projektsteuerung
 
+![Eine Gruppe plant gemeinsam Meilensteine neben einem Modell eines barrierefreien öffentlichen Raums.](assets/module-cover.jpg)
+
 [Ablauf und Algorithmus (Englisch)](docs/WORKFLOW.md)
 
 > Dieses private Repository wurde anhand der Framework-Spezifikation eingerichtet. Implementierung, Veröffentlichung und Betriebsreife erfordern eine gesonderte Prüfung. Originalmaterial und Historie bleiben im Framework erhalten.
