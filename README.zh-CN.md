@@ -2,6 +2,8 @@
 
 # NextProject — 机构转型与项目交付
 
+[工作流程与算法（英文）](docs/WORKFLOW.md)
+
 > 本私有仓库以 Framework 规范为基础。实现、发布和运行就绪情况需要分别审查。Framework 的原始材料和历史记录均予保留。
 >
 > [原始规范](https://github.com/human-centered-computing/nextlife-framework/blob/main/NextProject/README.md) · [规划与分析](https://github.com/human-centered-computing/nextroadmap/tree/main/NextProject)

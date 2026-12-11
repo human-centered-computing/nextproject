@@ -2,6 +2,8 @@
 
 # NextProject — Transformación institucional y ejecución de proyectos
 
+[Flujo de trabajo y algoritmo (inglés)](docs/WORKFLOW.md)
+
 > Este repositorio privado parte de la especificación del Framework. La implementación, la publicación y la preparación operativa requieren una revisión por separado. Se conservan el material y el historial originales del Framework.
 >
 > [Especificación original](https://github.com/human-centered-computing/nextlife-framework/blob/main/NextProject/README.md) · [Planificación y análisis](https://github.com/human-centered-computing/nextroadmap/tree/main/NextProject)
