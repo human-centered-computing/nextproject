@@ -1,0 +1,84 @@
+name: Verify exact NextProject product candidate (no deployment)
+
+on:
+  push:
+    branches: [ci/harran-nextproject-image-candidate]
+    paths: [.github/workflows/nextproject-image-candidate.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 19b1f2e14abd545113bd0db9e6bfdcd0bee06c54
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: fixture
+          persist-credentials: false
+          sparse-checkout: .github/fixtures
+      - name: Verify exact public source and build product with Maven tests
+        working-directory: product
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '19b1f2e14abd545113bd0db9e6bfdcd0bee06c54'
+          grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" LICENSE
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          git archive '19b1f2e14abd545113bd0db9e6bfdcd0bee06c54' Dockerfile backend | tar -x -C "$stage"
+          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+            --label org.opencontainers.image.source=https://github.com/human-centered-computing/nextproject \
+            --label org.opencontainers.image.revision=19b1f2e14abd545113bd0db9e6bfdcd0bee06c54 \
+            --label org.opencontainers.image.licenses=AGPL-3.0 \
+            --tag nextproject-review:19b1f2e14abd545113bd0db9e6bfdcd0bee06c54 "$stage"
+      - name: Synthetic signed product workflow on isolated internal network
+        run: |
+          set -euo pipefail
+          net=project-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          db=$net-db
+          fixture=$net-fixture
+          api=$net-api
+          cleanup(){
+            docker rm -fv "$api" "$fixture" "$db" >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create --internal "$net" >/dev/null
+          secret=$(openssl rand -hex 24)
+          docker run -d --name "$db" --network "$net" --network-alias db \
+            -e POSTGRES_DB=nextproject -e POSTGRES_USER=nextproject -e POSTGRES_PASSWORD="$secret" \
+            docker.io/library/postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a >/dev/null
+          docker run -d --name "$fixture" --network "$net" --network-alias fixture --user node --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --mount "type=bind,source=$PWD/fixture/.github/fixtures/nextproject-private-candidate.mjs,target=/fixture.mjs,readonly" \
+            docker.io/library/node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f node /fixture.mjs serve >/dev/null
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec "$db" pg_isready -h 127.0.0.1 -U nextproject -d nextproject >/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          docker run -d --name "$api" --network "$net" --network-alias nextproject \
+            -e DATABASE_URL=jdbc:postgresql://db:5432/nextproject -e DB_USER=nextproject -e DB_PASSWORD="$secret" \
+            -e ISSUER_URI=https://identity.example.invalid/realms/placeholder-only -e JWKS_URI=http://fixture:19090/jwks \
+            -e INSTITUTION_ID=a5bbb209-9809-5982-b8a2-293ab3fd986b -e NEXTVOICE_URL=http://fixture:19090 \
+            nextproject-review:19b1f2e14abd545113bd0db9e6bfdcd0bee06c54 >/dev/null
+          docker exec "$fixture" node /fixture.mjs check
+      - name: Checksum tested artifact
+        run: |
+          set -euo pipefail
+          docker save nextproject-review:19b1f2e14abd545113bd0db9e6bfdcd0bee06c54 | gzip -1 > nextproject-candidate.tar.gz
+          sha256sum nextproject-candidate.tar.gz > nextproject-candidate.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextproject-review-19b1f2e14abd
+          path: |
+            nextproject-candidate.tar.gz
+            nextproject-candidate.sha256
+          retention-days: 3
+          if-no-files-found: error
