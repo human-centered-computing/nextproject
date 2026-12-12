@@ -1,0 +1,78 @@
+name: Publish verified NextProject candidate (no deployment)
+
+on:
+  push:
+    branches: [ci/harran-nextproject-image-candidate]
+    paths: [.github/workflows/publish-nextproject-candidate.yml]
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE: 19b1f2e14abd545113bd0db9e6bfdcd0bee06c54
+      IMAGE: ghcr.io/human-centered-computing/nextproject
+      VERIFY_RUN: "48937501876"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextproject-review-19b1f2e14abd
+          github-token: ${{ github.token }}
+          repository: human-centered-computing/nextproject
+          run-id: 48937501876
+          path: verified
+      - name: Preserve verified artifact and refuse nonprivate destination
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          (cd verified && sha256sum -c nextproject-candidate.sha256)
+          docker load < verified/nextproject-candidate.tar.gz
+          ref="nextproject-review:$SOURCE"
+          snapshot() {
+            docker image inspect "$1" > "$tmp/$2.json"
+            jq -e --arg rev "$SOURCE" '.[0] | .Architecture=="amd64" and .Os=="linux" and .Config.Labels["org.opencontainers.image.revision"]==$rev and .Config.Labels["org.opencontainers.image.source"]=="https://github.com/human-centered-computing/nextproject" and .Config.Labels["org.opencontainers.image.licenses"]=="AGPL-3.0"' "$tmp/$2.json" >/dev/null
+            jq -S '.[0] | {Os, Architecture, Variant, Created, Author, Config, RootFS}' "$tmp/$2.json" > "$tmp/$2.fields.json"
+          }
+          snapshot "$ref" tested
+          anon() {
+            status=$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' \
+              'https://ghcr.io/token?service=ghcr.io&scope=repository:human-centered-computing/nextproject:pull')
+            case "$status" in 401|403) echo "Anonymous pull denied: HTTP $status";;
+              *) echo "Refusing unexpected anonymous pull status HTTP $status" >&2; return 1;;
+            esac
+          }
+          visibility() {
+            status=$(curl --silent --show-error --max-time 15 -o "$tmp/metadata" -w '%{http_code}' \
+              -H "Authorization: Bearer $GHCR_TOKEN" https://api.github.com/orgs/human-centered-computing/packages/container/nextproject)
+            case "$status" in 200) jq -e '.visibility=="private"' "$tmp/metadata" >/dev/null; echo "Package metadata confirms private";;
+              403|404) if [[ "$1" == after ]]; then echo "Published visibility metadata not readable" >&2; return 1; fi;
+                       echo "Metadata absent/unreadable before publication (HTTP $status); anonymous read independently denied.";;
+              *) echo "Package metadata unavailable" >&2; return 1;;
+            esac
+          }
+          anon
+          visibility before
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$IMAGE:candidate-${SOURCE:0:12}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if docker buildx imagetools inspect "$tag" >/dev/null 2>&1; then
+            echo "Candidate already exists; no overwrite." >&2; exit 1
+          fi
+          docker tag "$ref" "$tag"
+          docker image push --platform linux/amd64 "$tag" | tee "$tmp/push.log"
+          digest="$(sed -n 's/.*digest: \(sha256:[a-f0-9]\{64\}\).*/\1/p' "$tmp/push.log" | sort -u)"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then echo "No registry digest" >&2; exit 1; fi
+          pinned="$IMAGE@$digest"
+          docker pull --platform linux/amd64 "$pinned"
+          snapshot "$pinned" downloaded
+          cmp -s "$tmp/tested.fields.json" "$tmp/downloaded.fields.json" || { echo 'Registry image fields differ from tested artifact' >&2; exit 1; }
+          anon
+          visibility after
+          printf 'Verified private candidate, identical checked config and layers: %s\nCorresponding source and AGPL-3.0 license: https://github.com/human-centered-computing/nextproject/tree/%s\nVerified candidate CI artifact run: %s\n' "$pinned" "$SOURCE" "$VERIFY_RUN" | tee -a "$GITHUB_STEP_SUMMARY"
