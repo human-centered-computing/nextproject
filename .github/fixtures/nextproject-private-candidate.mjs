@@ -42,7 +42,8 @@ if (process.argv[2] === 'serve') {
     const r=await fetch(app+path,{method:body===undefined?'GET':'POST',headers:h,redirect:'error',
       signal:AbortSignal.timeout(5000),body:body===undefined?undefined:JSON.stringify(body)});
     assert.equal(r.status,expected,path+' status');
-    return await r.json();
+    const raw=await r.text();
+    return raw ? JSON.parse(raw) : null;
   }
   let ready=false;
   for(let i=0;i<60;i++){

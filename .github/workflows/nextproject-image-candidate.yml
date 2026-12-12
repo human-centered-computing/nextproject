@@ -3,7 +3,7 @@ name: Verify exact NextProject product candidate (no deployment)
 on:
   push:
     branches: [ci/harran-nextproject-image-candidate]
-    paths: [.github/workflows/nextproject-image-candidate.yml]
+    paths: [.github/workflows/nextproject-image-candidate.yml, .github/fixtures/nextproject-private-candidate.mjs]
 
 permissions:
   contents: read
