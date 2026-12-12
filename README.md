@@ -115,3 +115,21 @@ An authorized `GET /api/nextproject/projects/{id}/factory-export` returns a stab
 Project creation now permits omitting `feedbackId` for a manual project; a reason and the existing required project fields remain mandatory. Supplied feedback IDs still require verified access and matching institution. Manual creation does not invent a NextVoice link. The existing frontend's feedback selection flow remains unchanged.
 
 Validated with backend API tests for manual creation, stable export, and cross-institution denial, and with NextDeveloper's isolated PostgreSQL intake-to-tested-code acceptance harness.
+
+## How a project draft is created
+
+```mermaid
+flowchart TD
+    A["Receive a draft and a request key"] --> B["Check create and view permissions"]
+    B --> C{"Request key already used?"}
+    C -->|Yes| D["Return the original draft if inputs match"]
+    C -->|No| E{"NextVoice feedback supplied?"}
+    E -->|Yes| F["Verify the feedback and its version at the source"]
+    E -->|No| G["Save the draft in a transaction"]
+    F --> G
+    G --> H["Return the draft and any feedback link"]
+```
+
+[Implementation](backend/src/main/java/org/hcc/nextproject/ProjectApi.java) · [Tests](backend/src/test/java/org/hcc/nextproject/ApiTests.java)
+
+The diagram describes the current implementation, not deployment or browser acceptance.
