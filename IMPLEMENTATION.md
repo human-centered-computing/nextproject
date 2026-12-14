@@ -9,3 +9,7 @@ Institution deployment from NextConfig:
 bash harran.edu.tr/NextProject/run.sh up -d --build
 ```
 Independent product build is `docker build -t hcc/nextproject:local .`; `bash run.sh up -d --build` uses compose.yaml with explicit private database/issuer/institution/network variables. API ports are loopback-bound and NextLife provides the common menu at `/nextproject`. Do not remove volumes during upgrades. See NextRoadmap NextVoice/LIFECYCLE-IMPLEMENTATION.md for final source/test evidence.
+
+### Project kinds
+
+Draft intake also accepts an optional `kind`: `SOFTWARE`, `SOCIAL`, or `WRITING`. The capability response advertises `projectKindsVersion: 1`. Social and writing drafts can be submitted directly, do not need NextVoice or a repository, and cannot select a software development path or be sent through the NextDeveloper-specific factory export. No intake path starts a project or authorizes a budget. V4 preserves existing drafts without assigning a type, and both legacy request formats keep their original idempotency fingerprints.

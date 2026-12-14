@@ -85,6 +85,57 @@ class ApiTests {
   mvc.perform(get(path).header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view")))
     .andExpect(status().isForbidden());
  }
+ @Test void distinctProjectKindsDoNotRequireSoftwareOrFeedbackIntake()throws Exception{
+  var body=new HashMap<String,Object>(draft(UUID.randomUUID()));body.remove("feedbackId");
+  String actor="Bearer "+operator();
+  for(String kind:List.of("SOCIAL","WRITING","SOFTWARE")){
+   body.put("kind",kind);
+   String created=mvc.perform(post("/api/nextproject/projects").header("Authorization",actor)
+     .header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON)
+     .content(json.writeValueAsString(body))).andExpect(status().isCreated())
+     .andExpect(jsonPath("$.kind").value(kind)).andExpect(jsonPath("$.creation_origin").value("MANUAL"))
+     .andExpect(jsonPath("$.status").value("DRAFT")).andReturn().getResponse().getContentAsString();
+   String project="/api/nextproject/projects/"+json.readTree(created).get("id").asText();
+   mvc.perform(get(project).header("Authorization",actor)).andExpect(status().isOk()).andExpect(jsonPath("$.kind").value(kind));
+   var export=mvc.perform(get(project+"/factory-export").header("Authorization",actor));
+   if(kind.equals("SOFTWARE"))export.andExpect(status().isOk()).andExpect(jsonPath("$.project.kind").value("SOFTWARE"));
+   else export.andExpect(status().isConflict());
+  }
+  assertEquals(0,sourceCalls.get());
+  assertEquals(3,db.queryForObject("select count(*) from projects",Integer.class));
+  mvc.perform(get("/api/nextproject/projects").header("Authorization",actor)).andExpect(status().isOk())
+    .andExpect(jsonPath("$[?(@.kind=='WRITING')]").isNotEmpty())
+    .andExpect(jsonPath("$[?(@.kind=='SOCIAL')]").isNotEmpty());
+ }
+ @Test void nonSoftwareAndUnknownKindsCannotSelectDevelopment()throws Exception{
+  var body=new HashMap<String,Object>(draft(UUID.randomUUID()));body.remove("feedbackId");
+  for(Object kind:List.of("SOCIAL","WRITING","PUBLISH","social",0)){
+   body.put("kind",kind);
+   if(kind.equals("SOCIAL")||kind.equals("WRITING"))body.put("development",Map.of("path","NEXTDEVELOPER","moduleName","NextExample"));
+   else body.remove("development");
+   mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator())
+    .header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON)
+    .content(json.writeValueAsString(body))).andExpect(status().isBadRequest());
+  }
+  assertEquals(0,db.queryForObject("select count(*) from projects",Integer.class));
+ }
+ @Test void originalDevelopmentDraftRetryKeepsItsExistingFingerprint()throws Exception{
+  var body=new LinkedHashMap<String,Object>();
+  body.put("title","Existing development draft");body.put("problem","Sample problem carried over from version 3.");
+  body.put("baseline","Initial baseline");body.put("expectedBenefit","Expected benefit");body.put("feedbackId",null);
+  body.put("reason","Original version 3 justification.");
+  var route=new LinkedHashMap<String,String>();route.put("path","NEXTDEVELOPER");route.put("moduleName","NextExample");body.put("development",route);
+  var key=UUID.randomUUID();String actor="Bearer "+operator();String payload=json.writeValueAsString(body);
+  String expected=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(body)));
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",actor).header("Idempotency-Key",key)
+     .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isCreated()).andExpect(jsonPath("$.kind").doesNotExist());
+  assertEquals(expected,db.queryForObject("select fingerprint from projects",String.class));
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",actor).header("Idempotency-Key",key)
+     .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isOk());
+  body.put("kind","SOFTWARE");
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",actor).header("Idempotency-Key",key)
+     .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body))).andExpect(status().isConflict());
+ }
  @Test void rejectsNonModuleTargetsAndUnknownDevelopmentPaths()throws Exception{
   var candidate=new HashMap<String,Object>(draft(UUID.randomUUID()));candidate.remove("feedbackId");
   for(var target:List.of(Map.of("path","NEXTDEVELOPER","moduleName","https://example.invalid"),
