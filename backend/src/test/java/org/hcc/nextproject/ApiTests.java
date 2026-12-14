@@ -54,6 +54,65 @@ class ApiTests {
   assertNotEquals(json.readTree(first).get("sourceDigest"),json.readTree(linked).get("sourceDigest"));
   mvc.perform(get(path).header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view"))).andExpect(status().isForbidden());
  }
+ @Test void advertisesDraftCapabilityOnlyToAnAuthorizedViewer()throws Exception{
+  mvc.perform(get("/api/nextproject/capabilities")).andExpect(status().isUnauthorized());
+  mvc.perform(get("/api/nextproject/capabilities").header("Authorization","Bearer "+operator()))
+    .andExpect(status().isOk()).andExpect(jsonPath("$.developmentDraftVersion").value(1))
+    .andExpect(jsonPath("$.supportedDevelopmentPaths[0]").value("NEXTDEVELOPER"));
+ }
+ @Test void developmentSelectionRemainsDraftAndIsExportedWithStableDigest()throws Exception{
+  var candidate=new HashMap<String,Object>(draft(UUID.randomUUID()));candidate.remove("feedbackId");
+  candidate.put("development",Map.of("path","NEXTDEVELOPER","moduleName","NextExample"));
+  String authorization="Bearer "+operator();
+  UUID key=UUID.randomUUID();String body=json.writeValueAsString(candidate);
+  String created=mvc.perform(post("/api/nextproject/projects").header("Authorization",authorization)
+    .header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body))
+    .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT"))
+    .andExpect(jsonPath("$.development.moduleName").value("NextExample")).andReturn().getResponse().getContentAsString();
+  String id=json.readTree(created).get("id").asText(), path="/api/nextproject/projects/"+id+"/factory-export";
+  String first=mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk())
+    .andExpect(jsonPath("$.project.development.path").value("NEXTDEVELOPER"))
+    .andExpect(jsonPath("$.project.development.moduleName").value("NextExample")).andReturn().getResponse().getContentAsString();
+  String replay=mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk())
+    .andReturn().getResponse().getContentAsString();
+  assertEquals(json.readTree(first).get("sourceDigest"),json.readTree(replay).get("sourceDigest"));
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",authorization)
+    .header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
+  candidate.put("development",Map.of("path","NEXTDEVELOPER","moduleName","NextOther"));
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",authorization)
+    .header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(candidate)))
+    .andExpect(status().isConflict());
+  mvc.perform(get(path).header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view")))
+    .andExpect(status().isForbidden());
+ }
+ @Test void rejectsNonModuleTargetsAndUnknownDevelopmentPaths()throws Exception{
+  var candidate=new HashMap<String,Object>(draft(UUID.randomUUID()));candidate.remove("feedbackId");
+  for(var target:List.of(Map.of("path","NEXTDEVELOPER","moduleName","https://example.invalid"),
+       Map.of("path","PUBLISH","moduleName","NextExample"),Map.of("path","NEXTDEVELOPER"))){
+   candidate.put("development",target);
+   mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator())
+     .header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(candidate)))
+     .andExpect(status().isBadRequest());
+  }
+  assertEquals(0,db.queryForObject("select count(*) from projects",Integer.class));
+ }
+ @Test void originalDraftFingerprintAndExportRemainCompatibleWhenSelectionOmitted()throws Exception{
+  var draftBody=new LinkedHashMap<String,Object>();
+  draftBody.put("title","Synthetic existing project");draftBody.put("problem","Existing problem definition for the unit test.");
+  draftBody.put("baseline","Initial baseline");draftBody.put("expectedBenefit","Expected human benefit");
+  draftBody.put("feedbackId",null);draftBody.put("reason","Sufficient existing rationale.");
+  var actor="Bearer "+operator();var key=UUID.randomUUID();String payload=json.writeValueAsString(draftBody);
+  var expected=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(draftBody)));
+  var created=mvc.perform(post("/api/nextproject/projects").header("Authorization",actor)
+    .header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(payload))
+    .andExpect(status().isCreated()).andExpect(jsonPath("$.development").doesNotExist()).andReturn().getResponse().getContentAsString();
+  assertEquals(expected,db.queryForObject("select fingerprint from projects",String.class));
+  String id=json.readTree(created).get("id").asText();
+  mvc.perform(get("/api/nextproject/projects/"+id+"/factory-export").header("Authorization",actor))
+    .andExpect(status().isOk()).andExpect(jsonPath("$.project.development").doesNotExist());
+  mvc.perform(post("/api/nextproject/projects").header("Authorization",actor)
+    .header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isOk());
+ }
  @Test void authenticatedRoleAndInstitutionScopeAreRequired()throws Exception{mvc.perform(get("/api/nextproject/projects")).andExpect(status().isUnauthorized());mvc.perform(get("/api/nextproject/projects").header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view"))).andExpect(status().isForbidden());mvc.perform(get("/api/nextproject/projects").header("Authorization","Bearer "+token("nextlife-web",INSTITUTION))).andExpect(status().isForbidden());}
  @Test void projectCandidateCreationIsIdempotentAndLinksVerifiedSource()throws Exception{UUID key=UUID.randomUUID(),feedback=UUID.randomUUID();String body=json.writeValueAsString(draft(feedback));String first=mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT")).andReturn().getResponse().getContentAsString();mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(json.readTree(first).get("id").asText()));assertEquals(1,db.queryForObject("select count(*) from projects",Integer.class));assertEquals(1,db.queryForObject("select count(*) from project_feedback_links",Integer.class));mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().isConflict());}
  @Test void unavailableOrUnauthorizedSourceDoesNotCreateProject()throws Exception{for(int code:List.of(403,503)){sourceStatus.set(code);mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().is(code==403?403:503));}assertEquals(0,db.queryForObject("select count(*) from projects",Integer.class));}
