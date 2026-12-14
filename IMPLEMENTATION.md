@@ -9,3 +9,7 @@ Institution deployment from NextConfig:
 bash harran.edu.tr/NextProject/run.sh up -d --build
 ```
 Independent product build is `docker build -t hcc/nextproject:local .`; `bash run.sh up -d --build` uses compose.yaml with explicit private database/issuer/institution/network variables. API ports are loopback-bound and NextLife provides the common menu at `/nextproject`. Do not remove volumes during upgrades. See NextRoadmap NextVoice/LIFECYCLE-IMPLEMENTATION.md for final source/test evidence.
+
+### Analysis source card
+
+`GET /api/nextproject/projects/{projectId}/analysis-sources/{feedbackId}` reads one stored link. It checks the project view permission and institution, then rechecks NextVoice with the viewer's token. It never fetches an arbitrary unlinked record. `VERIFIED` means the current source version equals the linked version. `CHANGED` returns both versions for review without changing the saved link. `RESTRICTED` and `UNAVAILABLE` return no source ID, version or rationale. Responses are not cacheable. The card neither copies feedback content nor changes existing project or factory-export contracts. Clients must not substitute unverified reference metadata from those older contracts for this card.

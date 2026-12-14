@@ -29,10 +29,11 @@ class ApiTests {
  @TestConfiguration static class Tokens {@Bean JwtDecoder jwtDecoder() throws Exception{var decoder=NimbusJwtDecoder.withPublicKey(KEY.toRSAPublicKey()).build();decoder.setJwtValidator(SecurityConfiguration.validators(ISSUER,"nextproject-api"));return decoder;}}
  @Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired JdbcTemplate db;
  String token(String client,String scope,String...roles){var encoder=new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(KEY)));var claims=JwtClaimsSet.builder().issuer(ISSUER).subject("synthetic-actor").audience(List.of("nextproject-api")).issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(600)).claim("azp",client).claim("institution_id",scope).claim("realm_access",Map.of("roles",List.of(roles))).build();return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(SignatureAlgorithm.RS256).build(),claims)).getTokenValue();}
+ static final java.util.concurrent.atomic.AtomicInteger sourceVersion=new java.util.concurrent.atomic.AtomicInteger(2);
  static com.sun.net.httpserver.HttpServer server;static final java.util.concurrent.atomic.AtomicInteger sourceStatus=new java.util.concurrent.atomic.AtomicInteger(200);static final java.util.concurrent.atomic.AtomicInteger sourceCalls=new java.util.concurrent.atomic.AtomicInteger();
- @DynamicPropertySource static void source(DynamicPropertyRegistry properties)throws Exception{server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);server.createContext("/api/nextvoice/integration/feedback/",exchange->{sourceCalls.incrementAndGet();String id=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);byte[] body=("{\"feedbackId\":\""+id+"\",\"institutionId\":\""+INSTITUTION+"\",\"version\":2}").getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.sendResponseHeaders(sourceStatus.get(),body.length);exchange.getResponseBody().write(body);exchange.close();});server.start();properties.add("nextvoice-url",()->"http://127.0.0.1:"+server.getAddress().getPort());}
+ @DynamicPropertySource static void source(DynamicPropertyRegistry properties)throws Exception{server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);server.createContext("/api/nextvoice/integration/feedback/",exchange->{sourceCalls.incrementAndGet();String id=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);byte[] body=("{\"feedbackId\":\""+id+"\",\"institutionId\":\""+INSTITUTION+"\",\"version\":"+sourceVersion.get()+"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.sendResponseHeaders(sourceStatus.get(),body.length);exchange.getResponseBody().write(body);exchange.close();});server.start();properties.add("nextvoice-url",()->"http://127.0.0.1:"+server.getAddress().getPort());}
  @AfterAll static void stop(){server.stop(0);}
- @BeforeEach void clean(){db.update("delete from project_feedback_links");db.update("delete from projects");sourceStatus.set(200);sourceCalls.set(0);}
+ @BeforeEach void clean(){db.update("delete from project_feedback_links");db.update("delete from projects");sourceStatus.set(200);sourceVersion.set(2);sourceCalls.set(0);}
  String operator(){return token("nextlife-web",INSTITUTION,"nextproject.view","nextproject.create","nextproject.update");}
  Map<String,Object> draft(UUID feedback){return Map.of("title","Synthetic transformation","problem","A structural problem requiring transformation.","baseline","Baseline to be measured","expectedBenefit","Improved access for participants","feedbackId",feedback,"reason","The feedback identifies the project's underlying need.");}
  @Test void manualProjectExportIsStableAuthorizedAndContainsNoRawFeedback()throws Exception{
@@ -53,6 +54,42 @@ class ApiTests {
   String linked=mvc.perform(get(path).header("Authorization","Bearer "+operator())).andExpect(status().isOk()).andExpect(jsonPath("$.project.origin").value("NEXTVOICE")).andExpect(jsonPath("$.project.creation_origin").value("MANUAL")).andExpect(jsonPath("$.project.feedbackRefs[0].feedback_id").value(feedback.toString())).andReturn().getResponse().getContentAsString();
   assertNotEquals(json.readTree(first).get("sourceDigest"),json.readTree(linked).get("sourceDigest"));
   mvc.perform(get(path).header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view"))).andExpect(status().isForbidden());
+ }
+ @Test void analysisCardRevalidatesTheNextVoiceSourceAndNeverSilentlyRebases()throws Exception{
+  UUID feedbackId=UUID.randomUUID();
+  String authorization="Bearer "+operator();
+  String created=mvc.perform(post("/api/nextproject/projects").header("Authorization",authorization)
+    .header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON)
+    .content(json.writeValueAsString(draft(feedbackId)))).andExpect(status().isCreated())
+    .andReturn().getResponse().getContentAsString();
+  String project=json.readTree(created).get("id").asText();
+  String root="/api/nextproject/projects/"+project+"/analysis-sources/";
+  String card=root+feedbackId;
+  assertEquals(1,sourceCalls.get());
+  mvc.perform(get(card)).andExpect(status().isUnauthorized());
+  mvc.perform(get(card).header("Authorization","Bearer "+token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view"))).andExpect(status().isForbidden());
+  mvc.perform(get(root+UUID.randomUUID()).header("Authorization",authorization)).andExpect(status().isNotFound());
+  assertEquals(1,sourceCalls.get());
+  mvc.perform(get(card).header("Authorization",authorization)).andExpect(status().isOk())
+    .andExpect(header().string("Cache-Control","no-store"))
+    .andExpect(jsonPath("$.state").value("VERIFIED")).andExpect(jsonPath("$.feedbackId").value(feedbackId.toString()))
+    .andExpect(jsonPath("$.linkedVersion").value(2)).andExpect(jsonPath("$.currentVersion").value(2))
+    .andExpect(jsonPath("$.reason").isString());
+  sourceVersion.set(3);
+  mvc.perform(get(card).header("Authorization",authorization)).andExpect(status().isOk())
+    .andExpect(jsonPath("$.state").value("CHANGED")).andExpect(jsonPath("$.linkedVersion").value(2))
+    .andExpect(jsonPath("$.currentVersion").value(3));
+  assertEquals(2L,db.queryForObject("select source_version from project_feedback_links",Long.class));
+  for(int code:List.of(401,403,404,503)){
+   sourceStatus.set(code);
+   mvc.perform(get(card).header("Authorization",authorization)).andExpect(status().isOk())
+     .andExpect(jsonPath("$.state").value(code==503?"UNAVAILABLE":"RESTRICTED"))
+     .andExpect(jsonPath("$.feedbackId").doesNotExist()).andExpect(jsonPath("$.reason").doesNotExist())
+     .andExpect(jsonPath("$.currentVersion").doesNotExist());
+  }
+  sourceStatus.set(200);sourceVersion.set(1);
+  mvc.perform(get(card).header("Authorization",authorization)).andExpect(status().isOk())
+    .andExpect(jsonPath("$.state").value("UNAVAILABLE")).andExpect(jsonPath("$.feedbackId").doesNotExist());
  }
  @Test void advertisesDraftCapabilityOnlyToAnAuthorizedViewer()throws Exception{
   mvc.perform(get("/api/nextproject/capabilities")).andExpect(status().isUnauthorized());

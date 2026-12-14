@@ -25,6 +25,7 @@ class ProjectApi {
  record Draft(@NotBlank @Size(max=160) String title,@NotBlank @Size(min=10,max=5000) String problem,@NotBlank @Size(max=2000) String baseline,@NotBlank @Size(max=2000) String expectedBenefit,UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason,@Valid Development development){}
  // JSON shape used before optional development metadata; preserves existing idempotent retries.
  record LegacyDraft(String title,String problem,String baseline,String expectedBenefit,UUID feedbackId,String reason){}
+ record VerifiedAnalysisSource(UUID feedbackId,long linkedVersion,long currentVersion,String state,String reason){}
  record Link(@NotNull UUID feedbackId,@NotBlank @Size(min=10,max=2000) String reason){}
  private final JdbcTemplate db;private final TransactionTemplate tx;private final Access access;private final ObjectMapper json;private final String source;
  private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -48,6 +49,25 @@ class ProjectApi {
   String digest=hash(source);
   return ok(Map.of("schemaVersion",1,"projectId",id,"institutionId",access.institution,
     "sourceVersion","sha256:"+digest,"sourceDigest",digest,"project",source));
+ }
+ // An analysis card is not authorized by the project alone: recheck the linked source with the reader's token.
+ @GetMapping("/projects/{id}/analysis-sources/{feedbackId}") ResponseEntity<?> analysisSource(
+     @AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@PathVariable UUID feedbackId){
+  access.require(jwt,"view");
+  var rows=db.queryForList("select l.source_version,l.reason from projects p join project_feedback_links l on l.project_id=p.id where p.id=? and p.institution_id=? and l.feedback_id=?",id,access.institution,feedbackId);
+  if(rows.isEmpty())throw error(HttpStatus.NOT_FOUND);
+  var linked=rows.getFirst();
+  long linkedVersion=((Number)linked.get("source_version")).longValue();
+  long version;
+  try{version=verify(jwt,feedbackId);}
+  catch(ResponseStatusException ex){
+   if(ex.getStatusCode()==HttpStatus.FORBIDDEN)return ok(Map.of("state","RESTRICTED"));
+   if(ex.getStatusCode()==HttpStatus.SERVICE_UNAVAILABLE)return ok(Map.of("state","UNAVAILABLE"));
+   throw ex;
+  }
+  if(version<linkedVersion)return ok(Map.of("state","UNAVAILABLE"));
+  return ok(new VerifiedAnalysisSource(feedbackId,linkedVersion,version,
+      version==linkedVersion?"VERIFIED":"CHANGED",(String)linked.get("reason")));
  }
  @GetMapping("/feedback/{id}/projects") ResponseEntity<?> linked(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){access.require(jwt,"view");verify(jwt,id);return ok(db.queryForList("select p.id,p.title,p.status,l.id as link_id,l.reason,l.source_version from projects p join project_feedback_links l on p.id=l.project_id where p.institution_id=? and l.feedback_id=? order by l.created_at",access.institution,id));}
  @PostMapping("/projects") ResponseEntity<?> create(@AuthenticationPrincipal Jwt jwt,@RequestHeader("Idempotency-Key") UUID key,@Valid @RequestBody Draft draft){access.require(jwt,"create");access.require(jwt,"view");if(draft.problem().strip().length()<10||draft.reason().strip().length()<10)throw error(HttpStatus.BAD_REQUEST);String fingerprint=hash(draft.development()==null
@@ -73,7 +93,7 @@ class ProjectApi {
   }
  }
  private ResponseEntity<?> replay(Map<String,Object> prior,String fingerprint){if(!fingerprint.equals(prior.get("fingerprint")))throw error(HttpStatus.CONFLICT);return ok(project(UUID.fromString(prior.get("id").toString())));}
- private long verify(Jwt jwt,UUID id){try{var request=HttpRequest.newBuilder(URI.create(source+"/api/nextvoice/integration/feedback/"+id)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+jwt.getTokenValue()).GET().build();var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());try(var in=response.body()){if(response.statusCode()==403||response.statusCode()==404)throw error(HttpStatus.FORBIDDEN);if(response.statusCode()!=200)throw error(HttpStatus.SERVICE_UNAVAILABLE);byte[] body=in.readNBytes(16385);if(body.length>16384)throw error(HttpStatus.SERVICE_UNAVAILABLE);var data=json.readTree(body);if(!access.institution.toString().equals(data.path("institutionId").asText())||!id.toString().equals(data.path("feedbackId").asText())||!data.path("version").canConvertToLong())throw error(HttpStatus.FORBIDDEN);return data.path("version").asLong();}}
+ private long verify(Jwt jwt,UUID id){try{var request=HttpRequest.newBuilder(URI.create(source+"/api/nextvoice/integration/feedback/"+id)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+jwt.getTokenValue()).GET().build();var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());try(var in=response.body()){if(response.statusCode()==401||response.statusCode()==403||response.statusCode()==404)throw error(HttpStatus.FORBIDDEN);if(response.statusCode()!=200)throw error(HttpStatus.SERVICE_UNAVAILABLE);byte[] body=in.readNBytes(16385);if(body.length>16384)throw error(HttpStatus.SERVICE_UNAVAILABLE);var data=json.readTree(body);if(!access.institution.toString().equals(data.path("institutionId").asText())||!id.toString().equals(data.path("feedbackId").asText())||!data.path("version").isIntegralNumber()||!data.path("version").canConvertToLong()||data.path("version").asLong()<0)throw error(HttpStatus.FORBIDDEN);return data.path("version").asLong();}}
  catch(ResponseStatusException e){throw e;}catch(InterruptedException e){Thread.currentThread().interrupt();throw error(HttpStatus.SERVICE_UNAVAILABLE);}catch(Exception e){throw error(HttpStatus.SERVICE_UNAVAILABLE);}}
  private String hash(Object value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(value)));}catch(Exception e){throw new IllegalStateException(e);}}
  private static ResponseStatusException error(HttpStatus status){return new ResponseStatusException(status,"project_contract_failed");}
