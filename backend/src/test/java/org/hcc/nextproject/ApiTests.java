@@ -32,7 +32,7 @@ class ApiTests {
  static com.sun.net.httpserver.HttpServer server;static final java.util.concurrent.atomic.AtomicInteger sourceStatus=new java.util.concurrent.atomic.AtomicInteger(200);static final java.util.concurrent.atomic.AtomicInteger sourceCalls=new java.util.concurrent.atomic.AtomicInteger();
  @DynamicPropertySource static void source(DynamicPropertyRegistry properties)throws Exception{server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);server.createContext("/api/nextvoice/integration/feedback/",exchange->{sourceCalls.incrementAndGet();String id=exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/')+1);byte[] body=("{\"feedbackId\":\""+id+"\",\"institutionId\":\""+INSTITUTION+"\",\"version\":2}").getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.sendResponseHeaders(sourceStatus.get(),body.length);exchange.getResponseBody().write(body);exchange.close();});server.start();properties.add("nextvoice-url",()->"http://127.0.0.1:"+server.getAddress().getPort());}
  @AfterAll static void stop(){server.stop(0);}
- @BeforeEach void clean(){db.update("delete from project_feedback_links");db.update("delete from projects");sourceStatus.set(200);sourceCalls.set(0);}
+ @BeforeEach void clean(){db.update("delete from project_stage_changes");db.update("delete from project_feedback_links");db.update("delete from projects");sourceStatus.set(200);sourceCalls.set(0);}
  String operator(){return token("nextlife-web",INSTITUTION,"nextproject.view","nextproject.create","nextproject.update");}
  Map<String,Object> draft(UUID feedback){return Map.of("title","Synthetic transformation","problem","A structural problem requiring transformation.","baseline","Baseline to be measured","expectedBenefit","Improved access for participants","feedbackId",feedback,"reason","The feedback identifies the project's underlying need.");}
  @Test void manualProjectExportIsStableAuthorizedAndContainsNoRawFeedback()throws Exception{
@@ -58,4 +58,74 @@ class ApiTests {
  @Test void projectCandidateCreationIsIdempotentAndLinksVerifiedSource()throws Exception{UUID key=UUID.randomUUID(),feedback=UUID.randomUUID();String body=json.writeValueAsString(draft(feedback));String first=mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("DRAFT")).andReturn().getResponse().getContentAsString();mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(json.readTree(first).get("id").asText()));assertEquals(1,db.queryForObject("select count(*) from projects",Integer.class));assertEquals(1,db.queryForObject("select count(*) from project_feedback_links",Integer.class));mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",key).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().isConflict());}
  @Test void unavailableOrUnauthorizedSourceDoesNotCreateProject()throws Exception{for(int code:List.of(403,503)){sourceStatus.set(code);mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(draft(UUID.randomUUID())))).andExpect(status().is(code==403?403:503));}assertEquals(0,db.queryForObject("select count(*) from projects",Integer.class));}
  @Test void existingProjectLinkNeedsUpdatePermissionAndDoesNotDuplicate()throws Exception{String body=json.writeValueAsString(draft(UUID.randomUUID()));var result=json.readTree(mvc.perform(post("/api/nextproject/projects").header("Authorization","Bearer "+operator()).header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());String path="/api/nextproject/projects/"+result.get("id").asText()+"/feedback";String link=json.writeValueAsString(Map.of("feedbackId",UUID.randomUUID(),"reason","Another case with the same structural cause."));mvc.perform(post(path).header("Authorization","Bearer "+token("nextlife-web",INSTITUTION,"nextproject.view")).contentType(MediaType.APPLICATION_JSON).content(link)).andExpect(status().isForbidden());for(int i=0;i<2;i++)mvc.perform(post(path).header("Authorization","Bearer "+operator()).contentType(MediaType.APPLICATION_JSON).content(link)).andExpect(status().isOk());assertEquals(2,db.queryForObject("select count(*) from project_feedback_links",Integer.class));}
+ UUID stageProject(UUID institution){
+  var id=UUID.randomUUID();
+  db.update("insert into projects(id,institution_id,created_by,request_key,fingerprint,title,problem,baseline,expected_benefit,created_at) values(?,?,?,?,?,?,?,?,?,?)",
+      id,institution,"synthetic-actor",UUID.randomUUID(),"0".repeat(64),"Synthetic Stage","Synthetic problem","Baseline","Expected benefit",java.sql.Timestamp.from(Instant.now()));
+  return id;
+ }
+ org.springframework.test.web.servlet.ResultActions move(UUID id,String jwt,String body)throws Exception{
+  var request=put("/api/nextproject/projects/"+id+"/stage").contentType(MediaType.APPLICATION_JSON).content(body);
+  if(jwt!=null)request.header("Authorization","Bearer "+jwt);
+  return mvc.perform(request);
+ }
+ String moveBody(String stage,long version) {
+  return json.writeValueAsString(Map.of("stage",stage,"expectedVersion",version));
+ }
+ @Test void stageIsOneSavedValueAndMovesBothWaysWithAudit()throws Exception{
+  var id=stageProject(UUID.fromString(INSTITUTION));
+  var auth=operator();
+  String path="/api/nextproject/projects/"+id;
+  mvc.perform(get(path).header("Authorization","Bearer "+auth)).andExpect(status().isOk())
+     .andExpect(jsonPath("$.stage").value("REQUEST")).andExpect(jsonPath("$.stageVersion").value(0));
+  mvc.perform(get("/api/nextproject/projects").header("Authorization","Bearer "+auth)).andExpect(status().isOk())
+     .andExpect(jsonPath("$[0].stage").value("REQUEST")).andExpect(jsonPath("$[0].stageVersion").value(0));
+  long version=0;
+  for(String stage:List.of("ANALYSIS","DESIGN","DEVELOPMENT","TEST","HUMAN_REVIEW","RELEASE","DESIGN","REQUEST")){
+   move(id,auth,moveBody(stage,version)).andExpect(status().isOk()).andExpect(jsonPath("$.projectId").value(id.toString()))
+    .andExpect(jsonPath("$.stage").value(stage)).andExpect(jsonPath("$.stageVersion").value(++version));
+  }
+  move(id,auth,moveBody("REQUEST",8)).andExpect(status().isOk()).andExpect(jsonPath("$.stageVersion").value(8));
+  var audit=db.queryForList("select institution_id,version,previous_stage,new_stage,actor_subject,changed_at from project_stage_changes where project_id=? order by version",id);
+  assertEquals(8,audit.size());assertEquals("RELEASE",audit.get(6).get("previous_stage"));assertEquals("DESIGN",audit.get(6).get("new_stage"));
+  assertEquals("synthetic-actor",audit.getLast().get("actor_subject"));assertEquals(INSTITUTION,audit.getLast().get("institution_id").toString());
+  assertNotNull(audit.getLast().get("changed_at"));assertEquals(0,sourceCalls.get());
+  mvc.perform(get(path).header("Authorization","Bearer "+auth)).andExpect(status().isOk())
+      .andExpect(jsonPath("$.stage").value("REQUEST")).andExpect(jsonPath("$.stageVersion").value(8))
+      .andExpect(jsonPath("$.status").value("DRAFT"));
+ }
+ @Test void stageRejectsInvalidStaleUnauthorizedOrCrossInstitutionWrites()throws Exception{
+  var id=stageProject(UUID.fromString(INSTITUTION));
+  var otherId=stageProject(UUID.randomUUID());
+  var body=moveBody("ANALYSIS",0);
+  move(id,null,body).andExpect(status().isUnauthorized());
+  move(id,token("nextlife-web",INSTITUTION,"nextproject.view"),body).andExpect(status().isForbidden());
+  move(id,token("nextlife-web",INSTITUTION,"nextproject.update"),body).andExpect(status().isForbidden());
+  move(id,token("nextlife-web",UUID.randomUUID().toString(),"nextproject.view","nextproject.update"),body).andExpect(status().isForbidden());
+  move(otherId,operator(),body).andExpect(status().isNotFound());
+  move(UUID.randomUUID(),operator(),body).andExpect(status().isNotFound());
+  move(id,operator(),moveBody("INVALID",0)).andExpect(status().isBadRequest());
+  move(id,operator(),moveBody("ANALYSIS",-1)).andExpect(status().isBadRequest());
+  move(id,operator(),"{\"stage\":\"ANALYSIS\"}").andExpect(status().isBadRequest());
+  move(id,operator(),"{\"stage\":0,\"expectedVersion\":0}").andExpect(status().isBadRequest());
+  move(id,operator(),body).andExpect(status().isOk());
+  move(id,operator(),moveBody("RELEASE",0)).andExpect(status().isConflict())
+    .andExpect(jsonPath("$.detail").value("project_stage_version_conflict"));
+  assertEquals(1,db.queryForObject("select count(*) from project_stage_changes",Integer.class));
+  assertEquals("ANALYSIS",db.queryForObject("select stage from projects where id=?",String.class,id));
+  assertEquals("REQUEST",db.queryForObject("select stage from projects where id=?",String.class,otherId));
+ }
+ @Test void stageConcurrentRequestsWithSameVersionCommitOnlyOne()throws Exception{
+  var id=stageProject(UUID.fromString(INSTITUTION));
+  var jwt=operator();
+  var gate=new java.util.concurrent.CountDownLatch(1);
+  try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+   java.util.concurrent.Callable<Integer> analysis=()->{gate.await();return move(id,jwt,moveBody("ANALYSIS",0)).andReturn().getResponse().getStatus();};
+   java.util.concurrent.Callable<Integer> design=()->{gate.await();return move(id,jwt,moveBody("DESIGN",0)).andReturn().getResponse().getStatus();};
+   var one=pool.submit(analysis);var two=pool.submit(design);gate.countDown();
+   assertEquals(Set.of(200,409),Set.of(one.get(10,java.util.concurrent.TimeUnit.SECONDS),two.get(10,java.util.concurrent.TimeUnit.SECONDS)));
+  }
+  assertEquals(1,db.queryForObject("select stage_version from projects where id=?",Long.class,id));
+  assertEquals(1,db.queryForObject("select count(*) from project_stage_changes where project_id=?",Integer.class,id));
+ }
 }
