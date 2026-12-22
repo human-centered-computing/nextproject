@@ -31,6 +31,33 @@ class ProjectApi {
  ProjectApi(JdbcTemplate db,TransactionTemplate tx,Access access,ObjectMapper json,@Value("${nextvoice-url}") String source){this.db=db;this.tx=tx;this.access=access;this.json=json;this.source=source.replaceAll("/$","");}
  @GetMapping("/projects") ResponseEntity<?> list(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="") String query,@RequestParam(defaultValue="0") int page){access.require(jwt,"view");if(query.length()>100||page<0||page>100000)throw error(HttpStatus.BAD_REQUEST);return ok(db.queryForList("select id,title,status,created_at,stage,stage_version as \"stageVersion\" from projects where institution_id=? and lower(title) like ? order by created_at desc,id limit 50 offset ?",access.institution,"%"+query.toLowerCase(Locale.ROOT)+"%",page*50));}
  @GetMapping("/projects/{id}") ResponseEntity<?> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){access.require(jwt,"view");return ok(project(id));}
+ @GetMapping("/projects/{id}/qr-target") ResponseEntity<?> qrTarget(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id){
+  access.require(jwt,"view");access.require(jwt,"update");requireProject(id);return ok(Map.of("id",id));
+ }
+ @GetMapping("/projects/{id}/qr-feedback") ResponseEntity<?> qrFeedback(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,
+    @RequestParam(defaultValue="0") int page){
+  access.require(jwt,"view");requireProject(id);
+  if(page<0||page>100000)throw error(HttpStatus.BAD_REQUEST);
+  try{
+    var req=HttpRequest.newBuilder(URI.create(source+"/api/nextvoice/integration/projects/"+id+"/qr-feedback?page="+page))
+        .timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+jwt.getTokenValue()).GET().build();
+    var res=http.send(req,HttpResponse.BodyHandlers.ofInputStream());
+    try(var in=res.body()){
+      if(res.statusCode()==403)throw error(HttpStatus.FORBIDDEN);
+      if(res.statusCode()!=200)throw error(HttpStatus.SERVICE_UNAVAILABLE);
+      byte[] bytes=in.readNBytes(16_385);if(bytes.length>16_384)throw error(HttpStatus.SERVICE_UNAVAILABLE);
+      var rows=json.readTree(bytes);if(!rows.isArray()||rows.size()>50)throw error(HttpStatus.SERVICE_UNAVAILABLE);
+      var safe=new ArrayList<Map<String,Object>>();
+      for(var row:rows)safe.add(Map.of("feedbackId",UUID.fromString(row.path("feedbackId").asText()),"sourceVersion",
+          row.path("sourceVersion").longValue(),"createdAt",Instant.parse(row.path("createdAt").asText())));
+      return ok(safe);
+    }
+  }catch(ResponseStatusException e){throw e;}catch(InterruptedException e){Thread.currentThread().interrupt();throw error(HttpStatus.SERVICE_UNAVAILABLE);}
+   catch(Exception e){throw error(HttpStatus.SERVICE_UNAVAILABLE);}
+ }
+ private void requireProject(UUID id){
+    if(db.queryForList("select id from projects where id=? and institution_id=?",id,access.institution).isEmpty())throw error(HttpStatus.NOT_FOUND);
+ }
  @PutMapping("/projects/{id}/stage")
  ResponseEntity<?> updateStage(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@Valid @RequestBody StageRequest request){
   access.require(jwt,"update");
@@ -79,8 +106,23 @@ class ProjectApi {
   var prior=db.queryForList("select reason from project_feedback_links where project_id=? and feedback_id=?",id,request.feedbackId());if(!prior.isEmpty()){if(!prior.getFirst().get("reason").equals(request.reason().strip()))throw error(HttpStatus.CONFLICT);return ok(project(id));}
   try{insertLink(id,request.feedbackId(),version,request.reason().strip(),jwt.getSubject());}catch(DataIntegrityViolationException duplicate){throw error(HttpStatus.CONFLICT);}return ok(project(id));
  }
+ @PutMapping("/projects/{id}/feedback/{feedback}/evidence") ResponseEntity<?> recordFeedbackEvidence(
+      @AuthenticationPrincipal Jwt jwt,@PathVariable UUID id,@PathVariable UUID feedback){
+  access.require(jwt,"update");access.require(jwt,"view");
+  if(db.queryForList("select l.id from project_feedback_links l join projects p on p.id=l.project_id where p.institution_id=? and l.project_id=? and l.feedback_id=?",
+       access.institution,id,feedback).isEmpty())throw error(HttpStatus.NOT_FOUND);
+  long version=verify(jwt,feedback);
+  if(version<0)throw error(HttpStatus.SERVICE_UNAVAILABLE);
+  String lookup="select id,source_version as \"sourceVersion\",created_at as \"createdAt\" from project_nextvoice_evidence where project_id=? and feedback_id=? and source_version=?";
+  var prior=db.queryForList(lookup,id,feedback,version);
+  if(!prior.isEmpty())return ok(prior.getFirst());
+  try {db.update("insert into project_nextvoice_evidence(id,project_id,feedback_id,source_version,created_by,created_at) values(?,?,?,?,?,?)",
+          UUID.randomUUID(),id,feedback,version,jwt.getSubject(),java.sql.Timestamp.from(Instant.now()));}
+  catch(DataIntegrityViolationException duplicate){if(db.queryForList(lookup,id,feedback,version).isEmpty())throw error(HttpStatus.CONFLICT);}
+  return ok(db.queryForMap(lookup,id,feedback,version));
+ }
  private void insertLink(UUID id,UUID feedback,long version,String reason,String actor){db.update("insert into project_feedback_links(id,project_id,feedback_id,source_version,reason,created_by,created_at) values(?,?,?,?,?,?,?)",UUID.randomUUID(),id,feedback,version,reason,actor,java.sql.Timestamp.from(Instant.now()));}
- private Map<String,Object> project(UUID id){var values=db.queryForList("select id,title,problem,baseline,expected_benefit,status,created_at,creation_reason,creation_origin,stage,stage_version as \"stageVersion\" from projects where id=? and institution_id=?",id,access.institution);if(values.isEmpty())throw error(HttpStatus.NOT_FOUND);var value=values.getFirst();value.put("feedbackLinks",db.queryForList("select id,feedback_id,source_version,reason from project_feedback_links where project_id=? order by created_at",id));return value;}
+ private Map<String,Object> project(UUID id){var values=db.queryForList("select id,title,problem,baseline,expected_benefit,status,created_at,creation_reason,creation_origin,stage,stage_version as \"stageVersion\" from projects where id=? and institution_id=?",id,access.institution);if(values.isEmpty())throw error(HttpStatus.NOT_FOUND);var value=values.getFirst();value.put("feedbackLinks",db.queryForList("select id,feedback_id,source_version,reason from project_feedback_links where project_id=? order by created_at",id));value.put("nextVoiceEvidence",db.queryForList("select id,source_version as \"sourceVersion\",created_at as \"createdAt\" from project_nextvoice_evidence where project_id=? order by created_at desc,id",id));return value;}
  private ResponseEntity<?> replay(Map<String,Object> prior,String fingerprint){if(!fingerprint.equals(prior.get("fingerprint")))throw error(HttpStatus.CONFLICT);return ok(project(UUID.fromString(prior.get("id").toString())));}
  private long verify(Jwt jwt,UUID id){try{var request=HttpRequest.newBuilder(URI.create(source+"/api/nextvoice/integration/feedback/"+id)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+jwt.getTokenValue()).GET().build();var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());try(var in=response.body()){if(response.statusCode()==403||response.statusCode()==404)throw error(HttpStatus.FORBIDDEN);if(response.statusCode()!=200)throw error(HttpStatus.SERVICE_UNAVAILABLE);byte[] body=in.readNBytes(16385);if(body.length>16384)throw error(HttpStatus.SERVICE_UNAVAILABLE);var data=json.readTree(body);if(!access.institution.toString().equals(data.path("institutionId").asText())||!id.toString().equals(data.path("feedbackId").asText())||!data.path("version").canConvertToLong())throw error(HttpStatus.FORBIDDEN);return data.path("version").asLong();}}
  catch(ResponseStatusException e){throw e;}catch(InterruptedException e){Thread.currentThread().interrupt();throw error(HttpStatus.SERVICE_UNAVAILABLE);}catch(Exception e){throw error(HttpStatus.SERVICE_UNAVAILABLE);}}
